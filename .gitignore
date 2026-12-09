@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# 运行/取证产物（需要留档的截图与 json 请手工 git add -f）
+tests/out/
+*.log
+
+# 数据与模型权重（体积大 / 有版权，不进仓库，见 data/README.md）
+data/*.csv
+data/*.tsv
+model_cache/
+
+# 本地环境：真实口令绝不进仓库
+.env
+.env.local
+
+# 编辑器
+.vscode/
+.idea/
+*.swp
+.DS_Store
+
+# 一次性交接压缩包（发给同事用，不作为仓库源码）
+seekdb-handover.zip
