@@ -1,6 +1,7 @@
 # 基于 SeekDB 的智能图书馆管理系统 · 期末综合应用代码
 
-> 仓库：<https://github.com/Hexa5586/seekdb-fork>（SeekDB 源码编译版，跑在 WSL2 Ubuntu 22.04）
+> 代码仓库：<https://github.com/ShinkuQ1227/seekdb-library>
+> 数据库：SeekDB 源码编译版（fork 自 <https://github.com/Hexa5586/seekdb-fork>），跑在 WSL2 Ubuntu 22.04
 > 团队：赵子源(202400130001, 组长) / 许竞舟(202400130048) / 崔家硕(202400130131)，计科 24.1
 > 数据库：SeekDB 单机版，端口 **2881**，库名 **semantic_lab**，MySQL 协议兼容
 
