@@ -52,10 +52,10 @@ def test_borrow_then_return_roundtrip(seeded, admin_dao):
 
 
 def test_borrow_stock_zero_rejected(seeded, admin_dao):
-    bid, rid = seeded["book"], seeded["r1"]
+    bid, rid, rid2 = seeded["book"], seeded["r1"], seeded["r2"]
     admin_dao.borrow(bid, on_behalf_of=rid)          # 唯一一册已被借走
-    with pytest.raises(db.BizConflict):
-        admin_dao.borrow(bid, on_behalf_of=rid)
+    with pytest.raises(db.BizConflict):              # 另一个账号来借 -> 库存为 0
+        admin_dao.borrow(bid, on_behalf_of=rid2)
     assert _stock(admin_dao, bid) == 0
     assert _count(admin_dao, "SELECT COUNT(*) n FROM borrow_records WHERE book_id=%s "
                              "AND status IN ('borrowed','overdue')", (bid,)) == 1
