@@ -38,8 +38,9 @@ COL_ALIASES = {
     "author":    ["author", "作者", "著者", "authors"],
     "publisher": ["publisher", "出版社", "出版单位"],
     "summary":   ["summary", "简介", "内容简介", "desc", "description", "abstract"],
-    "category":  ["category", "分类", "类别", "class", "label"],
-    "pub_year":  ["pub_year", "出版年", "年份", "year", "publish_year"],
+    "category":  ["category", "分类", "类别", "class", "label",
+                  "中国图书分类号", "分类号"],
+    "pub_year":  ["pub_year", "出版年", "年份", "year", "publish_year", "出版年月"],
     "isbn":      ["isbn", "ISBN", "书号"],
 }
 
@@ -169,8 +170,13 @@ def load_categories(conn, books):
     with conn.cursor() as cur:
         cur.executemany("INSERT IGNORE INTO categories(id,name) VALUES (%s,%s)", rows)
     conn.commit()
-    # mapping 已在上面按原始类别名构造
-    print(f"[categories] 写入 {len(rows)} 个类别")
+    # 以数据库实际存下的行回填映射：唯一键/排序规则可能合并部分名称，
+    # 若仍用"预分配 id"会指向未插入的类别，最终触发外键失败（1452）。
+    with conn.cursor() as cur:
+        cur.execute("SELECT id, name FROM categories")
+        stored = {r["name"]: r["id"] for r in cur.fetchall()}
+    mapping = {n: stored.get(n[:64]) for n in names if stored.get(n[:64])}
+    print(f"[categories] 写入 {len(rows)} 个类别，实际可映射 {len(mapping)} 个")
     return mapping
 
 
@@ -216,11 +222,12 @@ def import_books(conn, records, cat_map, fake_embed, chunk=None, log_every=2000)
         vecs = embedder.encode_safe(texts, fake=fake_embed)
 
         for r, v in zip(meta, vecs):
-            isbn = r.get("isbn") or ("NO-ISBN-%012x" % _stable_hash(
-                (r["title"], r.get("author") or "")) % 10**12)
+            isbn = r.get("isbn") or ("NO-ISBN-%012x" % (
+                _stable_hash((r["title"], r.get("author") or "")) % 10**12))
             cat_id = cat_map.get(r.get("category"))
             stock = 1 + (_stable_hash(r["title"]) % 4)        # 样例库存 1~4 册（稳定可复现）
-            buf.append((r["title"][:255], r.get("author"), r.get("publisher"),
+            buf.append((r["title"][:255], (r.get("author") or "")[:128] or None,
+                        (r.get("publisher") or "")[:128] or None,
                         cat_id, r.get("pub_year"), isbn[:20], r.get("summary"),
                         "public", stock, stock, vec_literal(v), "done"))
             if len(buf) >= chunk:
@@ -308,7 +315,7 @@ def build_vector_index(conn):
     print("[index] 数据入库后创建 HNSW 向量索引 ...")
     with conn.cursor() as cur:
         try:
-            cur.execute("""CREATE VECTOR INDEX vi_book ON books(embedding)
+            cur.execute("""CREATE VECTOR INDEX IF NOT EXISTS vi_book ON books(embedding)
                             WITH (distance=cosine, type=hnsw,
                                   m=16, ef_construction=200)""")
             conn.commit()

@@ -18,7 +18,7 @@ CREATE DATABASE IF NOT EXISTS semantic_lab;
 -- ---------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS categories (
   id    INT PRIMARY KEY,
-  name  VARCHAR(64) NOT NULL,
+  name  VARCHAR(64) NOT NULL COLLATE utf8mb4_bin,
   UNIQUE KEY uk_cat (name)
 ) DEFAULT CHARSET = utf8mb4;
 
@@ -74,7 +74,10 @@ CREATE TABLE IF NOT EXISTS borrow_records (
   borrow_date DATE NOT NULL,
   due_date    DATE NOT NULL,
   return_date DATE,
-  status      ENUM('borrowed','returned','overdue','lost') NOT NULL DEFAULT 'borrowed',
+  -- status 用枚举语义的字符串而非布尔：要能表达"逾期"和"丢失"。
+  -- 注意：SeekDB v1.4.1 的复合索引在以 ENUM 为第二列时会报 1210，
+  -- 故此处用 VARCHAR(16) 承载同样的取值域（取值由 dao 层校验）。
+  status      VARCHAR(16) NOT NULL DEFAULT 'borrowed',
   KEY idx_reader_status (reader_id, status),
   KEY idx_book (book_id),
   CONSTRAINT fk_borrow_book   FOREIGN KEY (book_id)   REFERENCES books(id),
@@ -94,6 +97,9 @@ CREATE TABLE IF NOT EXISTS borrow_records (
 --    vi_book          Top-K 语义检索免于 5 万行全量算距离
 --    ft_book          中文分词关键词检索（B 档，见 schema_hybrid.sql）
 -- =====================================================================
-CREATE VECTOR INDEX IF NOT EXISTS vi_book
-    ON books(embedding)
-    WITH (distance = cosine, type = hnsw, m = 16, ef_construction = 200);
+-- 向量索引不在此处创建：schema.sql 在导入前执行，而 HNSW 应在数据入库后
+-- 再由 init_db.build_vector_index() 创建（边插边建会显著拖慢导入）。
+-- 定义见下方注释，实际执行语句见 init_db.py build_vector_index()。
+-- CREATE VECTOR INDEX IF NOT EXISTS vi_book
+--     ON books(embedding)
+--     WITH (distance = cosine, type = hnsw, m = 16, ef_construction = 200);

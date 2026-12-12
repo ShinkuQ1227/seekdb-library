@@ -20,7 +20,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from fastapi import FastAPI, HTTPException, Request            # noqa: E402
+from fastapi import FastAPI, HTTPException, Request, Response   # noqa: E402
 from fastapi.responses import FileResponse, JSONResponse        # noqa: E402
 from fastapi.staticfiles import StaticFiles                     # noqa: E402
 from pydantic import BaseModel                                   # noqa: E402
@@ -70,6 +70,7 @@ def lib_error_handler(req, exc):
             BizConflict: "业务规则限制",
             NotFound: "请确认编号是否正确",
             StepFailed: "操作已回滚，数据库状态未变动",
+            LibError: "",
         }.get(type(exc), "系统异常"),
     })
 
@@ -108,25 +109,24 @@ def dao_for(req: Request) -> LibraryDAO:
     """每个请求一个 DAO（一个连接），请求结束关闭。"""
     actor = current_actor(req)
     d = LibraryDAO(actor)
-    BackgroundClose(d)
+    if not hasattr(req.state, "pending"):
+        req.state.pending = []
+    req.state.pending.append(d)
     return d
 
 
-_pending = []
-
-
-def BackgroundClose(d):
-    _pending.append(d)
-
-
 @app.middleware("http")
-async def close_dao(request, call_next):
-    global _pending
-    _pending = []
-    resp = await call_next(request)
-    for d in _pending:
-        d.close()
-    _pending = []
+async def close_dao(request: Request, call_next):
+    request.state.pending = []
+    try:
+        resp = await call_next(request)
+    finally:
+        for d in request.state.pending:
+            try:
+                d.close()
+            except Exception:
+                pass
+        request.state.pending = []
     return resp
 
 
@@ -139,18 +139,21 @@ def index():
 
 
 @app.post("/api/login")
-def login(body: LoginReq):
+def login(body: LoginReq, response: Response):
     actor = authenticate(body.name, body.pwd)
     tok = secrets.token_urlsafe(24)
     SESSIONS[tok] = actor
+    response.set_cookie("sid", tok, max_age=7 * 24 * 3600,
+                        httponly=True, samesite="lax", path="/")
     return {"ok": True, "token": tok, "role": actor.role,
             "name": actor.name, "reader_id": actor.reader_id}
 
 
 @app.post("/api/logout")
-def logout(req: Request):
-    tok = req.headers.get("x-session", "")
+def logout(req: Request, response: Response):
+    tok = req.headers.get("x-session", "") or req.cookies.get("sid", "")
     SESSIONS.pop(tok, None)
+    response.delete_cookie("sid", path="/")
     return {"ok": True}
 
 
@@ -165,11 +168,16 @@ def whoami(req: Request):
 @app.get("/api/books")
 def books(req: Request, keyword: str = "", category_id: int | None = None,
           author: str = "", page: int = 1, size: int = 20,
-          only_available: bool = False):
+          only_available: bool = False, sort: str = "id", order: str = "asc"):
     with dao_for(req) as d:
-        return {"ok": True, "items": d.list_books(
+        items = d.list_books(
             keyword or None, category_id, author or None,
-            only_available=only_available, page=page, size=size)}
+            only_available=only_available, page=page, size=size,
+            sort=sort, order=order)
+        total = d.count_books(
+            keyword or None, category_id, author or None,
+            only_available=only_available)
+        return {"ok": True, "items": items, "total": total}
 
 
 @app.get("/api/books/{book_id}")
@@ -286,12 +294,31 @@ def categories(req: Request):
         return {"ok": True, "items": d.list_categories()}
 
 
+def fulltext_ready():
+    """True only when HYBRID is enabled AND the ft_book index exists."""
+    if not config.HYBRID_ENABLED:
+        return False
+    conn = None
+    try:
+        conn = db.connect("admin", autocommit=True)
+        with conn.cursor() as cur:
+            cur.execute("SHOW INDEX FROM books")
+            rows = cur.fetchall()
+        return any(str(r.get("Key_name", "")).lower() == "ft_book" for r in rows)
+    except Exception:
+        return False
+    finally:
+        if conn is not None:
+            conn.close()
+
+
 @app.get("/api/health")
 def health():
     ok, info = db.ping()
     return {"ok": ok, "seekdb": info, "db": config.DB["database"],
             "model": config.EMBED_MODEL, "dim": config.EMBED_DIM,
             "hybrid": config.HYBRID_ENABLED,
+            "hybrid_ready": fulltext_ready(),
             "role_accounts": config.USE_ROLE_ACCOUNTS}
 
 

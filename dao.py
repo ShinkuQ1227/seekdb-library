@@ -132,13 +132,13 @@ class LibraryDAO:
     # =================================================================
     #  A. 图书管理（CRUD）—— 管理员专属
     # =================================================================
-    def list_books(self, keyword=None, category_id=None, author=None,
-                   year=None, only_available=False, page=1, size=20):
-        page = max(1, self._check_int("页码", page, lo=1))
-        size = min(100, max(1, self._check_int("每页条数", size, lo=1, hi=100)))
-        category_id = self._check_int("类别", category_id)
-        year = self._check_int("出版年", year, lo=1000, hi=2100)
+    _BOOK_SORT = {
+        "id": "b.id", "title": "b.title", "author": "b.author",
+        "category": "c.name", "stock_available": "b.stock_available",
+    }
 
+    def _books_where(self, keyword=None, category_id=None, author=None,
+                     year=None, only_available=False):
         where = [self._visibility_clause("b")]
         params = []
         if keyword:
@@ -156,20 +156,49 @@ class LibraryDAO:
             params.append(year)
         if only_available:
             where.append("b.stock_available > 0")
+        return " AND ".join(where), params
+
+    def list_books(self, keyword=None, category_id=None, author=None,
+                   year=None, only_available=False, page=1, size=20,
+                   sort="id", order="asc"):
+        page = max(1, self._check_int("页码", page, lo=1))
+        size = min(100, max(1, self._check_int("每页条数", size, lo=1, hi=100)))
+        category_id = self._check_int("类别", category_id)
+        year = self._check_int("出版年", year, lo=1000, hi=2100)
+        where, params = self._books_where(keyword, category_id, author,
+                                          year, only_available)
+        sort_col = self._BOOK_SORT.get(str(sort), "b.id")
+        direction = "DESC" if str(order).lower() == "desc" else "ASC"
 
         sql = f"""
             SELECT b.id, b.title, b.author, b.publisher, b.pub_year, b.isbn,
                    c.name AS category, b.stock_total, b.stock_available,
                    b.visibility, b.embedding_status
               FROM books b LEFT JOIN categories c ON b.category_id = c.id
-             WHERE {' AND '.join(where)}
-             ORDER BY b.id
+             WHERE {where}
+             ORDER BY {sort_col} {direction}, b.id {direction}
              LIMIT %s OFFSET %s
         """
         params += [size, (page - 1) * size]
         with self._read_conn().cursor() as cur:
             cur.execute(sql, params)
-            return cur.fetchall()
+            return list(cur.fetchall())
+
+    def count_books(self, keyword=None, category_id=None, author=None,
+                    year=None, only_available=False):
+        category_id = self._check_int("类别", category_id)
+        year = self._check_int("出版年", year, lo=1000, hi=2100)
+        where, params = self._books_where(keyword, category_id, author,
+                                          year, only_available)
+        sql = f"""
+            SELECT COUNT(*) AS n
+              FROM books b LEFT JOIN categories c ON b.category_id = c.id
+             WHERE {where}
+        """
+        with self._read_conn().cursor() as cur:
+            cur.execute(sql, params)
+            row = cur.fetchone()
+            return int(row["n"] if isinstance(row, dict) else row[0])
 
     def get_book(self, book_id):
         book_id = self._check_int("图书编号", book_id, lo=1, required=True)
@@ -379,7 +408,7 @@ class LibraryDAO:
                 #    拿到锁后读到的是已扣减的值 -> 天然防超卖
                 vis = "" if self.actor.is_admin() else " AND visibility='public'"
                 cur.execute(
-                    f"SELECT id,title,stock_available FROM books WHERE id=%s FOR UPDATE{vis}",
+                    f"SELECT id,title,stock_available FROM books WHERE id=%s{vis} FOR UPDATE",
                     (book_id,))
                 book = cur.fetchone()
                 if not book:
@@ -596,7 +625,7 @@ class LibraryDAO:
         """
         with self._read_conn().cursor() as cur:
             cur.execute(sql, params)
-            rows = cur.fetchall()
+            rows = list(cur.fetchall())
         for r in rows:
             r["similarity"] = round(1.0 - float(r["dist"]), 4)
         return rows
@@ -609,20 +638,22 @@ class LibraryDAO:
         top_k = min(config.TOP_K_MAX, max(1, int(top_k)))
         with self._read_conn().cursor() as cur:
             cur.execute(f"""
-                SELECT b.id, b.title, b.author, c.name AS category,
-                       b.stock_available
+                SELECT b.id, b.title, b.author, b.publisher, b.pub_year,
+                       c.name AS category,
+                       b.stock_total, b.stock_available,
+                       (b.stock_available > 0) AS can_borrow
                   FROM books b LEFT JOIN categories c ON c.id=b.category_id
                  WHERE {self._visibility_clause('b')}
                    AND (b.title LIKE %s OR b.summary LIKE %s)
                  LIMIT %s
             """, [f"%{q}%", f"%{q}%", top_k])
-            return cur.fetchall()
+            return list(cur.fetchall())
 
     def keyword_search(self, query, top_k=10):
         """对照组②：全文索引 + 中文分词（B 档，需先执行 schema_hybrid.sql）。"""
         if not config.HYBRID_ENABLED:
-            raise LibError("全文检索属 B 档扩展，请先执行 schema_hybrid.sql "
-                           "并置 config.HYBRID_ENABLED=True")
+            raise LibError("[ERROR] Hybrid is disabled. Try executing schema_hybrid.sql "
+                           "and set config.HYBRID_ENABLED=True.")
         q = str(query or "").strip()
         top_k = min(config.TOP_K_MAX, max(1, int(top_k)))
         with self._read_conn().cursor() as cur:
